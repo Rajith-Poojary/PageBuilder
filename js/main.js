@@ -9,8 +9,7 @@ import { loadMonthlyPlan } from './plans/loader.js';
 import { buildSummaryPDF, SUMMARY_PDF_VERSION } from './pdf/summary.js';
 console.log('[PDF]', SUMMARY_PDF_VERSION);
 import { getFaqsFor } from './faqs/registry.js';
-const SHEETDB_ENDPOINT = "https://sheetdb.io/api/v1/gytg4uzerrtot";
-
+// NOTE: SHEETDB_ENDPOINT is no longer used.
 
 // Elements
 const sectionA = $('#sectionA');
@@ -265,18 +264,21 @@ backBtn.addEventListener('click',()=>{
   window.scrollTo({top:0, behavior:'smooth'});
 });
 
-// --------- submit: instant success page, then background PDF build ----------
+
+// --------- submit: UNIFIED handler for PDF generation and SheetDB submission ----------
 const form = document.getElementById('wizard');
 
-form.addEventListener('submit', async (ev)=>{
+form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   ev.stopPropagation();
   if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
 
-  // basic validation
+  // --- 1. VALIDATION ---
+  clearFieldErrs();
   let ok = true;
   const fName = document.getElementById('firstName'); fName.value = toTitleCase(fName.value.trim());
   const lName = document.getElementById('lastName');  lName.value = toTitleCase(lName.value.trim());
+
   ok &= requireValue('firstName','First name');
   ok &= requireValue('lastName','Last name');
   ok &= requireValue('collegeName','College');
@@ -285,81 +287,161 @@ form.addEventListener('submit', async (ev)=>{
 
   const type = Array.from(document.getElementsByName('type')).find(i=>i.checked)?.value;
   const resumeEl = document.getElementById('resume');
-  if(type === 'stipend'){
-    if(!resumeEl || !resumeEl.files || resumeEl.files.length === 0){
+  if (type === 'stipend') {
+    if (!resumeEl || !resumeEl.files || !resumeEl.files.length === 0) {
       ok = false; setFieldErr('resume','Resume is required for stipend applicants.');
     }
   }
-  if(!ok) return;
+  if (!ok) return;
 
-  // collect data for PDF
-  const personal = {
-    firstName: document.getElementById('firstName').value.trim(),
-    lastName:  document.getElementById('lastName').value.trim(),
-    college:   document.getElementById('collegeName').value.trim(),
-    university:document.getElementById('university').value.trim(),
-    email:     document.getElementById('email').value.trim(),
-    phone:     document.getElementById('phone').value.trim(),
-  };
-  const stipend = (type === 'stipend') ? {
-    year: document.getElementById('stipendYear').value || '',
-    months: document.getElementById('durationA').value || '',
-    skills: Array.from(document.querySelectorAll('input[name="skills"]:checked')).map(i=>i.value),
-    portfolio: document.getElementById('portfolio').value.trim(),
-    github: document.getElementById('github').value.trim(),
-    linkedin: document.getElementById('linkedin').value.trim(),
-  } : null;
-  const paid = (type === 'paid') ? {
-    domain: (document.querySelector('input[name="paidDomain"]:checked')?.value) || '',
-    months: document.getElementById('durationC').value || '',
-    elig: Array.from(document.getElementsByName('paidElig')).find(i=>i.checked)?.value || '',
-    year: document.getElementById('paidYear').value || '',
-    semester: document.getElementById('semester').value || '',
-    expectedYear: document.getElementById('expectedYear').value || '',
-  } : null;
-
-  // decor
-  const company = await fetchJSON('assets/company.json');
-  const logoBytes = company.logo ? await fetchBytes(company.logo) : null;
-  const faqs = getFaqsFor(paid?.domain || (type==='stipend' ? 'embedded' : ''));
-
-  let monthBullets = [];
-  let topicMeta = null;
-  if (type === 'paid' && paid?.domain && Number(paid?.months) > 0) {
-    topicMeta = TOPICS.find(t => t.id === paid.domain) || null;
-    for (let m = 1; m <= Number(paid.months); m++) {
-      try {
-        const pts = await loadMonthlyPlan(paid.domain, m);
-        monthBullets.push({ month: m, bullets: pts });
-      } catch { monthBullets.push({ month: m, bullets: [] }); }
-    }
-  }
-
-  // show success page immediately
-  sectionA.style.display='none';
-  sectionB.style.display='none';
-  sectionC.style.display='none';
-  sectionSuccess.style.display='block';
-  window.scrollTo({top:0, behavior:'smooth'});
-
-  // disable button while building
-  summaryDownload.textContent = 'Preparing PDF…';
-  summaryDownload.setAttribute('aria-disabled', 'true');
-  summaryDownload.classList.add('disabled');
-  summaryDownload.removeAttribute('href');
-  summaryDownload.removeAttribute('download');
-
-  if (!window.jspdf || !window.jspdf.jsPDF) {
-    console.error('jsPDF not loaded. Check the script tag in index.html.');
-    summaryDownload.textContent = 'PDF engine not loaded';
-    return;
-  }
+  const submitBtn = form.querySelector('button[type="submit"]');
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Submitting...';
 
   try {
+    // --- 2. COLLECT ALL FORM DATA ---
+    const personal = {
+      firstName: document.getElementById('firstName').value.trim(),
+      lastName:  document.getElementById('lastName').value.trim(),
+      college:   document.getElementById('collegeName').value.trim(),
+      university:document.getElementById('university').value.trim(),
+      email:     document.getElementById('email').value.trim(),
+      phone:     document.getElementById('phone').value.trim(),
+    };
+    const stipend = (type === 'stipend') ? {
+      year: document.getElementById('stipendYear').value || '',
+      months: document.getElementById('durationA').value || '',
+      skills: Array.from(document.querySelectorAll('input[name="skills"]:checked')).map(i=>i.value),
+      otherSkill: document.getElementById('otherSkill').value.trim(),
+      portfolio: document.getElementById('portfolio').value.trim(),
+      github: document.getElementById('github').value.trim(),
+      linkedin: document.getElementById('linkedin').value.trim(),
+    } : null;
+    const paid = (type === 'paid') ? {
+      domain: (document.querySelector('input[name="paidDomain"]:checked')?.value) || '',
+      months: document.getElementById('durationC').value || '',
+      elig: Array.from(document.getElementsByName('paidElig')).find(i=>i.checked)?.value || '',
+      year: document.getElementById('paidYear').value || '',
+      semester: document.getElementById('semester').value || '',
+      expectedYear: document.getElementById('expectedYear').value || '',
+    } : null;
+
+    // --- 3. BUILD THE PAYLOAD FOR GOOGLE SHEETS ---
+    const payload = {
+      "Submission Timestamp": new Date().toISOString(),
+      "Internship Type": type ? type.charAt(0).toUpperCase() + type.slice(1) : '',
+      "First Name": personal.firstName,
+      "Last Name": personal.lastName,
+      "College": personal.college,
+      "University": personal.university,
+      "Email ID": personal.email,
+      "Phone Number": personal.phone,
+      "Resume File": '', // This will be replaced by the file URL if a resume is uploaded
+    };
+
+    if (type === 'stipend' && stipend) {
+      payload["Graduated (Stipend)"] = 'Yes';
+      payload["Year of Graduation (Stipend)"] = stipend.year;
+      payload["Internship Duration (Stipend)"] = stipend.months;
+      const allSkills = [...stipend.skills, stipend.otherSkill].filter(Boolean);
+      payload["Skills"] = allSkills.join(', ');
+      payload["Other Skills"] = stipend.otherSkill;
+      payload["Portfolio URL"] = stipend.portfolio;
+      payload["GitHub URL"] = stipend.github;
+      payload["LinkedIn URL"] = stipend.linkedin;
+    }
+
+    if (type === 'paid' && paid) {
+      payload["Graduated (Paid)"] = paid.elig;
+      payload["Year of Graduation (Paid)"] = paid.year;
+      payload["Current Semester (Paid)"] = paid.semester;
+      payload["Expected Year of Completion"] = paid.expectedYear;
+      payload["Internship Duration (Paid)"] = paid.months;
+      payload["Internship Topics"] = paid.domain;
+      const totalFee = (parseInt(paid.months, 10) || 0) * MONTH_FEE;
+      payload["Total Amount (Paid)"] = totalFee;
+    }
+
+    // --- 4. SEND DATA AND RESUME TO THE GOOGLE APPS SCRIPT (UPDATED) ---
+    const resumeInput = document.getElementById('resume');
+    let finalPayload = { payload: payload }; // Wrap your existing payload
+
+    if (type === 'stipend' && resumeInput.files[0]) {
+      const file = resumeInput.files[0];
+      const reader = new FileReader();
+
+      // This is an async operation, so we wrap it in a Promise
+      const filePromise = new Promise((resolve, reject) => {
+        reader.onload = (event) => {
+          const fileData = event.target.result.split(',')[1]; // Get Base64 part
+          resolve({
+            file: fileData,
+            mimetype: file.type,
+            filename: file.name
+          });
+        };
+        reader.onerror = (error) => reject(error);
+        reader.readAsDataURL(file); // Read the file
+      });
+      
+      // Wait for the file to be read before adding it to the payload
+      const fileInfo = await filePromise;
+      finalPayload = { ...finalPayload, ...fileInfo };
+    }
+    
+    // ⚠️ IMPORTANT: Paste your new Google Apps Script URL here!
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyGP1-2h4_ow9btkBTwhxU3tuVaQsDmtXu3gi7LpcMuXeutkyIic5V-k46Xs8S-wp29sg/exec";
+
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: "POST",
+      body: JSON.stringify(finalPayload)
+    });
+    
+    if (!res.ok) {
+      const errorText = await res.text();
+      throw new Error(`Submission failed. The server responded: ${errorText}`);
+    }
+    console.log("✅ Data and resume sent successfully!");
+
+
+    // --- 5. SHOW SUCCESS PAGE & GENERATE PDF (Only after data is sent) ---
+    sectionA.style.display='none';
+    sectionB.style.display='none';
+    sectionC.style.display='none';
+    sectionSuccess.style.display='block';
+    window.scrollTo({top:0, behavior:'smooth'});
+
+    summaryDownload.textContent = 'Preparing PDF…';
+    summaryDownload.setAttribute('aria-disabled', 'true');
+    summaryDownload.classList.add('disabled');
+    summaryDownload.removeAttribute('href');
+    summaryDownload.removeAttribute('download');
+
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      console.error('jsPDF not loaded. Check the script tag in index.html.');
+      summaryDownload.textContent = 'PDF engine not loaded';
+      return;
+    }
+    
+    const company = await fetchJSON('assets/company.json');
+    const logoBytes = company.logo ? await fetchBytes(company.logo) : null;
+    const faqs = getFaqsFor(paid?.domain || (type==='stipend' ? 'embedded' : ''));
+    let monthBullets = [];
+    let topicMeta = null;
+    if (type === 'paid' && paid?.domain && Number(paid?.months) > 0) {
+      topicMeta = TOPICS.find(t => t.id === paid.domain) || null;
+      for (let m = 1; m <= Number(paid.months); m++) {
+        try {
+          const pts = await loadMonthlyPlan(paid.domain, m);
+          monthBullets.push({ month: m, bullets: pts });
+        } catch { monthBullets.push({ month: m, bullets: [] }); }
+      }
+    }
+    
     const pdfBlob = await buildSummaryPDF({
-      type, personal, stipend, paid,
-      company, logoBytes, monthBullets, topicMeta, faqs,
-      monthFee: MONTH_FEE
+        type, personal, stipend, paid,
+        company, logoBytes, monthBullets, topicMeta, faqs,
+        monthFee: MONTH_FEE
     });
 
     if (previousBlobUrl) URL.revokeObjectURL(previousBlobUrl);
@@ -372,9 +454,14 @@ form.addEventListener('submit', async (ev)=>{
     summaryDownload.textContent = 'Download Internship Summary (PDF)';
     summaryDownload.setAttribute('aria-disabled', 'false');
     summaryDownload.classList.remove('disabled');
-  } catch (e) {
-    console.error('PDF generation failed:', e);
-    summaryDownload.textContent = 'PDF generation failed (retry submit)';
+
+  } catch (err) {
+    console.error("❌ Submission process failed:", err);
+    alert(err.message); // Show a specific error message to the user
+
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Submit';
   }
 });
 
@@ -383,53 +470,3 @@ form.addEventListener('submit', async (ev)=>{
   const type = Array.from(document.getElementsByName('type')).find(i=>i.checked)?.value;
   resumeReqNote.textContent = (type==='stipend') ? '(required)' : '(optional)';
 })();
-
-function getVal(form, sel) {
-  // try by id then by name then empty string
-  const byId = form.querySelector(`#${sel}`);
-  if (byId) return byId.value.trim();
-  const byName = form.querySelector(`[name="${sel}"]`);
-  if (byName) return byName.value.trim();
-  return "";
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  const form = document.querySelector("#internshipForm") || document.querySelector("form");
-  if (!form) return;
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-
-    // build payload matching your sheet headers
-    const payload = {
-      "Submission Timestamp": new Date().toISOString(),
-      "Internship Type": getVal(form, "internship_type") || getVal(form, "Internship Type"),
-      "First Name": getVal(form, "firstName") || getVal(form, "First Name"),
-      "Last Name": getVal(form, "lastName") || getVal(form, "Last Name"),
-      "College": getVal(form, "collegeName") || getVal(form, "College"),
-      "University": getVal(form, "university") || getVal(form, "University"),
-      "Email ID": getVal(form, "email") || getVal(form, "Email ID"),
-      "Phone Number": getVal(form, "phone") || getVal(form, "Phone Number"),
-      "Skills": getVal(form, "skills") || getVal(form, "Skills"),
-      "Portfolio URL": getVal(form, "portfolio") || getVal(form, "Portfolio URL"),
-      "GitHub URL": getVal(form, "github") || getVal(form, "GitHub URL"),
-      "LinkedIn URL": getVal(form, "linkedin") || getVal(form, "LinkedIn URL"),
-      "Resume File": getVal(form, "resume_link") || getVal(form, "Resume File"),
-      // add other fields here following the same pattern...
-    };
-
-    try {
-      const res = await fetch(SHEETDB_ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: [payload] })
-      });
-      if (!res.ok) throw new Error("Failed to submit: " + res.status);
-      alert(" Submitted successfully — check the Google Sheet.");
-      form.reset();
-    } catch (err) {
-      console.error(err);
-      alert(" Submission failed. See console for details.");
-    }
-  });
-});
