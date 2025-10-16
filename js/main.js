@@ -390,7 +390,7 @@ form.addEventListener('submit', async (ev) => {
     }
     
     // ⚠️ IMPORTANT: Paste your new Google Apps Script URL here!
-    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyGP1-2h4_ow9btkBTwhxU3tuVaQsDmtXu3gi7LpcMuXeutkyIic5V-k46Xs8S-wp29sg/exec";
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwCaMW7YHuHx9WhmXOGMfNYp4qPmBbUvtmKB9h1oujF_g76GTpbUH-N1IhDKP46cvAISQ/exec";
 
     const res = await fetch(APPS_SCRIPT_URL, {
       method: "POST",
